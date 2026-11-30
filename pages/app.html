@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#0B1216">
   <link rel="icon" href="../favicon.ico">
   <link rel="stylesheet" href="../css/leaflet.css">
-  <link rel="stylesheet" href="../css/styles.css?v=9">
+  <link rel="stylesheet" href="../css/styles.css?v=16">
 </head>
 <body>
   <a class="saltar" href="#app-principal">Saltar al contenido</a>
@@ -25,6 +25,15 @@
           <a class="chip" id="chip-vibracion" href="#permisos">Vibración</a>
           <a class="chip" id="chip-conexion" href="#permisos">Conexión</a>
         </div>
+        <div class="controles-texto" role="group" aria-label="Tamaño del texto">
+          <button type="button" data-text-size="decrease" aria-label="Disminuir tamaño del texto">A−</button>
+          <button type="button" data-text-size="reset" aria-label="Restablecer tamaño del texto">A</button>
+          <button type="button" data-text-size="increase" aria-label="Aumentar tamaño del texto">A+</button>
+        </div>
+      </div>
+      <div class="aviso-conexion" id="aviso-conexion" role="status" aria-live="polite" hidden>
+        <span id="texto-conexion">Sin internet. Se conserva la ruta cargada; la guía GPS continúa solo con una ubicación fiable y la app visible. El mapa de calles puede faltar.</span>
+        <button class="btn btn--secundario btn--sm" id="reintentar-conexion" type="button">Reintentar conexión</button>
       </div>
     </header>
 
@@ -64,7 +73,7 @@
           <div class="tarjeta">
             <div class="campo">
               <span style="font-weight:600">Origen</span>
-              <div class="segmentado" role="group" aria-label="Origen del recorrido">
+              <div class="segmentado segmentado--origen" role="group" aria-label="Origen del recorrido">
                 <button type="button" data-origen="demo" aria-pressed="true">Punto de prueba</button>
                 <button type="button" data-origen="gps" aria-pressed="false">Mi ubicación (GPS)</button>
               </div>
@@ -86,6 +95,8 @@
           <div id="error-ruta" role="alert"></div>
 
           <div class="mapa" id="mapa-plan" aria-label="Vista previa del recorrido en el mapa"></div>
+          <p class="aviso-mapa-offline" id="nota-mapa-plan" role="status" aria-live="polite" hidden></p>
+          <p class="ayuda" id="nota-origen-mapa">Pin blanco: punto de prueba en Parque Kennedy, no tu ubicación actual. Elige «Mi ubicación (GPS)» para cambiarlo.</p>
 
           <div id="bloque-alternativas" hidden>
             <h2 style="font-size:1.15rem">Rutas disponibles</h2>
@@ -156,6 +167,8 @@
             <div class="progreso" style="margin-top:.5rem" aria-hidden="true"><span id="nav-progreso"></span></div>
           </div>
           <div class="mapa mapa--nav" id="mapa-nav" aria-label="Mapa del recorrido"></div>
+          <p class="ayuda" id="nota-mapa-respaldo" hidden>Mapa base no disponible. Se muestra la ruta real almacenada, la última posición recibida y el destino.</p>
+          <p class="ayuda" id="nota-gps-nav" hidden></p>
           <div class="controles">
             <button class="btn btn--secundario" id="pausar" type="button">Pausar</button>
             <button class="btn btn--primario" id="sin-mirar" type="button">Modo sin mirar</button>
@@ -279,6 +292,7 @@
     <p class="sin-mirar__estado" id="sm-texto">Guarda el celular. Te avisaremos con vibraciones.</p>
     <p class="sin-mirar__estado" id="sm-pantalla"></p>
     <button class="btn btn--secundario" id="salir-sin-mirar" type="button">Salir del modo sin mirar</button>
+    <p class="sin-mirar__estado" style="font-size:.85rem">o toca cualquier parte de la pantalla</p>
   </div>
 
   <!-- Diálogo reutilizable (HU-022 confirmar, HU-042 llegada) -->
@@ -293,7 +307,11 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="../js/vendor/leaflet.js"></script>
-  <script src="../js/senales.js?v=9"></script>
-  <script src="../js/app.js?v=9"></script>
+  <script src="../js/senales.js?v=10"></script>
+  <script src="../js/recorrido-store.js?v=1"></script>
+  <script src="../js/app.js?v=16"></script>
+  <script src="../js/text-size.js?v=1"></script>
+  <script src="../js/skip-link.js?v=1"></script>
+  <script src="../js/offline-shell.js?v=1"></script>
 </body>
 </html>

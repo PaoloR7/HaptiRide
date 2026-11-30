@@ -144,8 +144,59 @@
     });
   });
 
+  // URL de la aplicación web de Google Apps Script (soporte_HaptiRide.gs).
+  // Vacía = modo prototipo: la solicitud solo se guarda en este navegador.
+  const URL_SOPORTE = '';
+  const conServidor = /^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(URL_SOPORTE);
+  document.getElementById('aviso-soporte-prototipo').hidden = conServidor;
+  const botonEnviar = document.getElementById('enviar-soporte');
+  const errorEnvio = document.getElementById('error-envio');
+  let codigoActual = null; // se conserva al reintentar, para que el servidor no la duplique
+
+  function guardarLocal(solicitud) {
+    try {
+      const lista = JSON.parse(localStorage.getItem('haptiride-soporte') || '[]');
+      lista.push(solicitud);
+      localStorage.setItem('haptiride-soporte', JSON.stringify(lista));
+    } catch (err) { /* sin almacenamiento */ }
+  }
+
+  function mostrarConfirmacion(solicitud, enviada) {
+    const via = solicitud.medio === 'correo' ? 'correo a ' : 'WhatsApp al ';
+    document.getElementById('titulo-confirmacion').textContent = enviada ? '¡Solicitud enviada!' : '¡Solicitud registrada!';
+    document.getElementById('codigo-soporte').textContent = solicitud.codigo;
+    document.getElementById('resumen-soporte').textContent = enviada
+      ? 'Asunto: ' + solicitud.asunto + '. El equipo de HaptiRide la recibió y te responderá por ' + via + solicitud.contacto + '.'
+      : 'Asunto: ' + solicitud.asunto + '. Medio de respuesta indicado: ' + (solicitud.medio === 'correo' ? 'correo, ' : 'WhatsApp, ') + solicitud.contacto + '.';
+    document.getElementById('aviso-confirm-prototipo').hidden = enviada;
+    form.hidden = true;
+    confirmacion.hidden = false;
+    confirmacion.focus();
+  }
+
+  function enviarAlEquipo(solicitud) {
+    const cuerpo = JSON.stringify({
+      codigo: solicitud.codigo, asunto: solicitud.asunto, descripcion: solicitud.descripcion,
+      medio: solicitud.medio, contacto: solicitud.contacto,
+      navegador: navigator.userAgent.slice(0, 300), sitio_web: form.sitio_web.value
+    });
+    // text/plain evita la verificación previa (CORS) que Google Apps Script no responde
+    const opciones = { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: cuerpo };
+    const conLimite = function (promesa) {
+      return Promise.race([promesa, new Promise(function (_, mal) { setTimeout(function () { mal(new Error('tiempo')); }, 15000); })]);
+    };
+    return conLimite(fetch(URL_SOPORTE, opciones))
+      .then(function (r) { return r.json(); })
+      .catch(function (err) {
+        if (err && err.message === 'tiempo') throw err;
+        // Si el navegador no deja leer la respuesta, se envía sin leerla (el servidor evita duplicados por el código)
+        return conLimite(fetch(URL_SOPORTE, Object.assign({ mode: 'no-cors' }, opciones))).then(function () { return { ok: true }; });
+      });
+  }
+
   form.addEventListener('submit', function (e) {
     e.preventDefault();
+    errorEnvio.innerHTML = '';
     let primero = null;
     ['asunto', 'descripcion', 'contacto'].forEach(function (id) {
       const campo = document.getElementById(id);
@@ -154,27 +205,35 @@
     });
     if (primero) { primero.focus(); return; }
 
-    const codigo = 'HR-' + String(Math.floor(1000 + Math.random() * 9000));
+    if (!codigoActual) codigoActual = 'HR-' + String(Math.floor(1000 + Math.random() * 9000));
     const solicitud = {
-      codigo: codigo,
+      codigo: codigoActual,
       fecha: new Date().toISOString(),
       asunto: form.asunto.value,
       descripcion: form.descripcion.value.trim(),
       medio: medio,
       contacto: campoContacto.value.trim()
     };
-    try {
-      const lista = JSON.parse(localStorage.getItem('haptiride-soporte') || '[]');
-      lista.push(solicitud);
-      localStorage.setItem('haptiride-soporte', JSON.stringify(lista));
-    } catch (err) { /* sin almacenamiento */ }
 
-    document.getElementById('codigo-soporte').textContent = codigo;
-    document.getElementById('resumen-soporte').textContent =
-      'Asunto: ' + solicitud.asunto + '. Medio de respuesta indicado: ' + (medio === 'correo' ? 'correo, ' : 'WhatsApp, ') + solicitud.contacto + '.';
-    form.hidden = true;
-    confirmacion.hidden = false;
-    confirmacion.focus();
+    if (!conServidor) { guardarLocal(solicitud); mostrarConfirmacion(solicitud, false); codigoActual = null; return; }
+
+    if (!navigator.onLine) {
+      errorEnvio.innerHTML = '<p class="aviso aviso--rojo">Estás sin conexión. Conéctate a internet y vuelve a tocar «Enviar solicitud»: tus datos se mantienen.</p>';
+      return;
+    }
+    botonEnviar.disabled = true;
+    botonEnviar.textContent = 'Enviando…';
+    enviarAlEquipo(solicitud).then(function (res) {
+      if (!res || !res.ok) throw new Error(res && res.error ? res.error : 'servidor');
+      guardarLocal(solicitud);
+      mostrarConfirmacion(solicitud, true);
+      codigoActual = null;
+    }).catch(function () {
+      errorEnvio.innerHTML = '<p class="aviso aviso--rojo">No se pudo enviar la solicitud. Revisa tu conexión y vuelve a intentarlo: tus datos se mantienen.</p>';
+    }).then(function () {
+      botonEnviar.disabled = false;
+      botonEnviar.textContent = 'Enviar solicitud';
+    });
   });
 
   document.getElementById('nueva-solicitud').addEventListener('click', function () {

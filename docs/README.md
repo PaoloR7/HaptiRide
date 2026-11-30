@@ -33,6 +33,8 @@ favicon.ico, .gitignore
 | Buscar destino | Nominatim (OpenStreetMap) |
 | Rutas en bicicleta | OSRM, perfil bicicleta (routing.openstreetmap.de) |
 | Perfil, configuración, historial y solicitudes de soporte | `localStorage` del navegador |
+| Recorrido activo y progreso | IndexedDB del navegador |
+| Apertura sin conexión tras la primera carga | Service Worker con caché de recursos propios |
 
 ## Patrones de vibración
 
@@ -93,6 +95,16 @@ El navegador no puede saber si el celular tiene la vibración apagada: `navigato
 | HU-046 | Intensidad | App · `#configuracion` |
 | HU-048 | Pérdida de ubicación o conexión | App · Recorrido (simulada o real) |
 
+## Navegación híbrida
+
+- Tras la primera carga con HTTPS o localhost, el Service Worker conserva HTML, CSS, JavaScript, Leaflet e imágenes propios. No almacena tiles de terceros.
+- Al iniciar un recorrido, IndexedDB guarda la ruta activa, destino, maniobras, posición recibida y progreso. Al reabrir la app se recupera el recorrido; en GPS real se esperan nuevas coordenadas fiables antes de emitir indicaciones.
+- Al perder internet, Leaflet conserva la línea real de la ruta y los marcadores sin mapa base. El GPS y las señales locales continúan mientras la página esté visible y la ubicación tenga una precisión de hasta 40 m. La búsqueda y el recálculo de rutas reales se deshabilitan hasta recuperar la red.
+- Al calcular una ruta real con internet, la app consulta Overpass para obtener geometrías OSM de vías en el corredor cercano a la ruta. Las guarda en la ruta de IndexedDB y Leaflet puede dibujarlas cuando los tiles dejan de responder. Se consultan solo las vías del área delimitada por la ruta; se muestra la atribución © OpenStreetMap contributors. Overpass es un servicio público compartido y la descarga offline puede fallar por disponibilidad o límites, así que hay que esperar el aviso de preparación antes de salir.
+- Para comprobarlo, inicia una ruta de demostración, abre DevTools > Network > Offline y recarga. Comprueba que reaparezcan el recorrido y la vista sin tiles. Vuelve a Online, usa «Reintentar conexión» y finaliza el recorrido; al recargar ya no debe reaparecer.
+- En un celular, verifica aparte GPS real en primer plano: al perder internet debe seguir una ruta ya calculada; con ubicación ausente o imprecisa se suspenden las indicaciones. La pantalla bloqueada y el navegador en segundo plano pueden detener GPS y vibración.
+- Conceder el permiso no garantiza recibir coordenadas: «Permiso GPS concedido» indica solo autorización. En una computadora, Edge puede no disponer de GPS físico o entregar una posición aproximada. HaptiRide exige una precisión de 40 m o menos, no presenta el inicio de la ruta como posición actual y ofrece «Reintentar GPS» si el seguimiento falla. Prueba el modo GPS real en un celular, al aire libre y con la página visible.
+
 ## Cómo probarlo
 
 1. **Celular Android con Chrome** (iPhone y computadoras no vibran; ahí las señales se ven en pantalla).
@@ -100,6 +112,7 @@ El navegador no puede saber si el celular tiene la vibración apagada: `navigato
 3. **Abrir la app** → Mapa → *Usar ruta de demostración* → *Iniciar recorrido* → *Continuar al recorrido*.
 4. En el recorrido, usa **Simulación de eventos**: velocidad 1x/3x/6x, vehículo, desvío y pérdida de señal.
 5. Para un recorrido real: busca un destino, elige la ruta, cambia el modo a **GPS real** y acepta el permiso de ubicación.
+6. En **Historial**, el icono de papelera de cada tarjeta permite eliminar solo ese recorrido tras confirmarlo. También se puede activar con teclado.
 
 Para probar en la computadora, abre la carpeta con una extensión tipo *Live Server* o con `python -m http.server` (no abras el archivo con doble clic, porque algunas funciones del navegador piden `http://` o `https://`).
 

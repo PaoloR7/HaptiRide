@@ -7,7 +7,7 @@
   <meta name="description" content="HaptiRide guía al ciclista con vibraciones del celular: cada giro tiene su propio ritmo, para que no tengas que mirar la pantalla ni usar audífonos.">
   <meta name="theme-color" content="#0B1216">
   <link rel="icon" href="../favicon.ico">
-  <link rel="stylesheet" href="../css/styles.css?v=9">
+  <link rel="stylesheet" href="../css/styles.css?v=12">
 </head>
 <body>
   <a class="saltar" href="#contenido">Saltar al contenido</a>
@@ -26,10 +26,15 @@
         <a href="#soporte">Soporte</a>
         <a class="btn btn--primario btn--sm" href="app.html">Abrir la app</a>
       </nav>
+      <div class="controles-texto" role="group" aria-label="Tamaño del texto">
+        <button type="button" data-text-size="decrease" aria-label="Disminuir tamaño del texto">A−</button>
+        <button type="button" data-text-size="reset" aria-label="Restablecer tamaño del texto">A</button>
+        <button type="button" data-text-size="increase" aria-label="Aumentar tamaño del texto">A+</button>
+      </div>
     </div>
   </header>
 
-  <main id="contenido">
+  <main id="contenido" tabindex="-1">
     <!-- HU-004 · Comprender la propuesta de valor -->
     <section class="hero" aria-labelledby="titulo-hero">
       <div class="contenedor hero__rejilla">
@@ -86,6 +91,35 @@
 
         <h3 style="margin-top:2.5rem">Guía de patrones</h3>
         <p class="texto-suave">Cada señal se reconoce por su ritmo. Puedes probarlas todas en la siguiente sección.</p>
+        <section class="galeria-seccion" id="galeria" aria-labelledby="titulo-galeria">
+          <span class="etiqueta">Explora HaptiRide</span>
+          <h3 class="titulo-seccion titulo-seccion--galeria" id="titulo-galeria">Una forma más consciente de moverte</h3>
+          <p class="texto-suave">Conoce la idea detrás de la navegación guiada, el lenguaje de vibraciones y la movilidad consciente.</p>
+          <div class="galeria" role="list">
+            <!-- Para añadir una ilustración, reutiliza una tarjeta con botón nativo, data-galeria-imagen y un alt descriptivo. -->
+            <figure class="galeria__item" role="listitem">
+              <button class="galeria__boton" type="button" aria-haspopup="dialog" aria-controls="galeria-modal" data-galeria-imagen data-galeria-titulo="Navegación guiada" data-galeria-descripcion="La ruta se entiende de un vistazo para que puedas mantener la atención en el camino.">
+                <img src="../assets/images/galeria-navegacion-guiada.svg" alt="Ilustración de una ciclista siguiendo una ruta luminosa mientras consulta una flecha de navegación en su teléfono.">
+                <span class="galeria__abrir">Ampliar ilustración</span>
+              </button>
+              <figcaption><strong>Navegación guiada</strong><span>La ruta se entiende de un vistazo.</span></figcaption>
+            </figure>
+            <figure class="galeria__item" role="listitem">
+              <button class="galeria__boton" type="button" aria-haspopup="dialog" aria-controls="galeria-modal" data-galeria-imagen data-galeria-titulo="Lenguaje de vibraciones" data-galeria-descripcion="Cada ritmo comunica una maniobra para que puedas orientarte sin mirar la pantalla.">
+                <img src="../assets/images/galeria-lenguaje-vibraciones.svg" alt="Ilustración de un teléfono que emite ondas de vibración junto a símbolos de giro y avance.">
+                <span class="galeria__abrir">Ampliar ilustración</span>
+              </button>
+              <figcaption><strong>Lenguaje de vibraciones</strong><span>Cada ritmo comunica una maniobra.</span></figcaption>
+            </figure>
+            <figure class="galeria__item" role="listitem">
+              <button class="galeria__boton" type="button" aria-haspopup="dialog" aria-controls="galeria-modal" data-galeria-imagen data-galeria-titulo="Movilidad consciente" data-galeria-descripcion="Pedalea atento a la ruta y al entorno, con menos distracciones visuales.">
+                <img src="../assets/images/galeria-movilidad-consciente.svg" alt="Ilustración de una persona en bicicleta que recorre una ciudad tranquila atenta al entorno.">
+                <span class="galeria__abrir">Ampliar ilustración</span>
+              </button>
+              <figcaption><strong>Movilidad consciente</strong><span>Pedalea atento a la ruta y al entorno.</span></figcaption>
+            </figure>
+          </div>
+        </section>
         <div class="tabla-envoltura">
           <table class="tabla-patrones" id="tabla-patrones">
             <caption class="solo-lector">Patrones de vibración de HaptiRide</caption>
@@ -162,7 +196,7 @@
           <span class="etiqueta">Soporte</span>
           <h2 class="titulo-seccion" id="titulo-soporte">¿Tienes un problema o una sugerencia?</h2>
           <p class="texto-suave">Cuéntanos qué pasó y por dónde quieres que te respondamos. Te daremos un código para que hagas seguimiento.</p>
-          <p class="aviso aviso--ambar" style="font-size:.88rem">Prototipo académico: la solicitud se guarda solo en este navegador y no se envía a un servidor. Si necesitas ayuda real, escríbele directamente al equipo.</p>
+          <p class="aviso aviso--ambar" id="aviso-soporte-prototipo" style="font-size:.88rem">Prototipo académico: la solicitud se guarda solo en este navegador y no se envía a un servidor. Si necesitas ayuda real, escríbele directamente al equipo.</p>
         </div>
         <div class="tarjeta">
           <form id="form-soporte" novalidate>
@@ -196,14 +230,16 @@
               <input class="entrada" id="contacto" name="contacto" type="email" autocomplete="email" required aria-describedby="error-contacto">
               <span class="error-campo" id="error-contacto"></span>
             </div>
-            <button class="btn btn--primario btn--bloque" type="submit">Enviar solicitud</button>
+            <div class="solo-lector" aria-hidden="true"><label>Sitio web <input name="sitio_web" tabindex="-1" autocomplete="off"></label></div>
+            <div id="error-envio" role="alert"></div>
+            <button class="btn btn--primario btn--bloque" id="enviar-soporte" type="submit">Enviar solicitud</button>
           </form>
           <div class="confirmacion" id="confirmacion-soporte" hidden tabindex="-1">
-            <h3>¡Solicitud registrada!</h3>
+            <h3 id="titulo-confirmacion">¡Solicitud registrada!</h3>
             <p class="texto-suave">Tu código de seguimiento es</p>
             <span class="codigo" id="codigo-soporte"></span>
             <p class="texto-suave" id="resumen-soporte"></p>
-            <p class="aviso aviso--ambar" style="font-size:.85rem;text-align:left">Prototipo académico: esta solicitud quedó guardada solo en este navegador y no se envió al equipo, así que nadie te responderá automáticamente.</p>
+            <p class="aviso aviso--ambar" id="aviso-confirm-prototipo" style="font-size:.85rem;text-align:left">Prototipo académico: esta solicitud quedó guardada solo en este navegador y no se envió al equipo, así que nadie te responderá automáticamente.</p>
             <button class="btn btn--secundario" id="nueva-solicitud" type="button">Enviar otra solicitud</button>
           </div>
         </div>
@@ -218,7 +254,24 @@
     </div>
   </footer>
 
-  <script src="../js/senales.js?v=9"></script>
-  <script src="../js/main.js?v=9"></script>
+  <dialog class="galeria-modal" id="galeria-modal" aria-labelledby="galeria-modal-titulo" aria-describedby="galeria-modal-descripcion">
+    <div class="galeria-modal__panel">
+      <button class="galeria-modal__cerrar" id="galeria-modal-cerrar" type="button" aria-label="Cerrar imagen ampliada" autofocus>×</button>
+      <figure class="galeria-modal__figura">
+        <img id="galeria-modal-imagen" class="galeria-modal__imagen" alt="">
+        <figcaption>
+          <h2 id="galeria-modal-titulo"></h2>
+          <p id="galeria-modal-descripcion"></p>
+        </figcaption>
+      </figure>
+    </div>
+  </dialog>
+
+  <script src="../js/senales.js?v=10"></script>
+  <script src="../js/main.js?v=10"></script>
+  <script src="../js/gallery.js?v=3"></script>
+  <script src="../js/text-size.js?v=1"></script>
+  <script src="../js/skip-link.js?v=1"></script>
+  <script src="../js/offline-shell.js?v=1"></script>
 </body>
 </html>

@@ -12,12 +12,14 @@
   const MANIOBRA_M = 20;      // HU-039: vibración de la maniobra
   const LLEGADA_M = 20;       // HU-042: llegada
   const DESVIO_M = 40;        // HU-041: distancia a la ruta para considerar desvío
+  const precisionMaxM = 40;
   const VELOCIDAD_SIM = 5;    // m/s (≈ 18 km/h)
   const PASO_SIM_MS = 250;
 
   /* ---------- Servicios externos (gratuitos, sin clave) ---------- */
   const URL_BUSQUEDA = 'https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=pe&accept-language=es&q=';
   const URL_RUTA = 'https://routing.openstreetmap.de/routed-bike/route/v1/driving/';
+  const URL_CALLES = 'https://overpass-api.de/api/interpreter';
   const ORIGEN_PRUEBA = { lat: -12.12185, lng: -77.02990, nombre: 'Parque Kennedy, Miraflores' };
 
   // Recorrido de demostración (no depende de internet). Coordenadas aproximadas en Miraflores.
@@ -159,7 +161,7 @@
   /* =========================================================
      Estado del sistema (HU-024) y permisos (HU-023)
      ========================================================= */
-  const sistema = { ubicacion: 'desconocida', enLinea: navigator.onLine };
+  const sistema = { ubicacion: 'desconocida', precisionGpsM: null, enLinea: navigator.onLine };
 
   function pintarChip(el, clase, texto) {
     el.className = 'chip chip--' + clase;
@@ -171,8 +173,10 @@
   function actualizarEstado() {
     const cfg = S.leerConfig();
     const textoUbic = {
-      desconocida: ['aviso', 'Ubicación: sin revisar'], concedida: ['ok', 'Ubicación activa'],
+      desconocida: ['aviso', 'Ubicación: sin revisar'], concedida: ['ok', 'Permiso GPS concedido'],
+      buscando: ['aviso', 'Buscando GPS'],
       denegada: ['error', 'Ubicación bloqueada'], sinsenal: ['error', 'Sin señal GPS'],
+      imprecisa: ['error', 'GPS impreciso'],
       simulada: ['ok', 'Ubicación simulada'], nodisponible: ['error', 'Sin GPS']
     }[sistema.ubicacion];
     pintarChip($('chip-ubicacion'), textoUbic[0], textoUbic[1]);
@@ -183,16 +187,31 @@
     else pintarChip($('chip-vibracion'), 'aviso', 'Vibración sin probar');
     pintarChip($('chip-conexion'), sistema.enLinea ? 'ok' : 'error', sistema.enLinea ? 'En línea' : 'Sin conexión');
     pintarPermisos();
+    pintarConexion();
+  }
+
+  function pintarConexion() {
+    $('aviso-conexion').hidden = sistema.enLinea;
+    $('destino').disabled = !sistema.enLinea;
+    $('form-destino').querySelector('button[type="submit"]').disabled = !sistema.enLinea;
+    $('ayuda-destino').textContent = sistema.enLinea
+      ? 'Busca un lugar en Perú. Necesitas conexión a internet.'
+      : 'Sin conexión: la búsqueda de destinos está disponible al recuperar internet.';
+    $('recalcular').disabled = !sistema.enLinea && !!recorrido && recorrido.ruta.fuente === 'osrm';
+    document.querySelectorAll('#error-ruta [data-err="reintentar"]').forEach(function (boton) { boton.disabled = !sistema.enLinea; });
   }
 
   function revisarPermisoUbicacion() {
     if (!('geolocation' in navigator)) { sistema.ubicacion = 'nodisponible'; actualizarEstado(); return; }
     if (navigator.permissions && navigator.permissions.query) {
       navigator.permissions.query({ name: 'geolocation' }).then(function (p) {
-        if (p.state === 'granted') sistema.ubicacion = 'concedida';
+        if (p.state === 'granted' && (!recorrido || recorrido.modo !== 'gps')) sistema.ubicacion = 'concedida';
         else if (p.state === 'denied') sistema.ubicacion = 'denegada';
         if (recorrido && recorrido.modo === 'simulacion') sistema.ubicacion = 'simulada';
         actualizarEstado();
+        if (p.state === 'granted' && plan.origenTipo === 'demo' && !origenElegidoManualmente && !recorrido) {
+          pedirUbicacion().then(function (coords) { activarOrigenGps(coords, false); }).catch(function () { /* El punto de prueba sigue identificado en el mapa. */ });
+        }
         p.onchange = revisarPermisoUbicacion;
       }).catch(function () { actualizarEstado(); });
     } else actualizarEstado();
@@ -213,15 +232,18 @@
     const textos = {
       desconocida: 'Aún no has dado permiso. Es necesario para el modo GPS real.',
       concedida: 'Permitida. HaptiRide puede seguir tu posición durante el recorrido.',
+      buscando: 'Permiso concedido; esperando una posición GPS fiable.',
       simulada: 'En simulación no se usa tu ubicación real.',
       denegada: 'Bloqueada. ' + comoActivarUbicacion(),
       sinsenal: 'Permitida, pero no hay señal GPS en este momento.',
+      imprecisa: 'Permiso concedido, pero la precisión recibida es ' + (Number.isFinite(sistema.precisionGpsM) ? '±' + Math.round(sistema.precisionGpsM) + ' m' : 'desconocida') + '. Para guiar giros se necesitan ' + precisionMaxM + ' m o menos. Vuelve a medir o usa el GPS de un celular.',
       nodisponible: 'Este navegador no ofrece ubicación.'
     };
     u.textContent = textos[sistema.ubicacion];
-    bU.hidden = sistema.ubicacion === 'concedida' || sistema.ubicacion === 'nodisponible';
+    bU.hidden = sistema.ubicacion === 'concedida' || sistema.ubicacion === 'buscando' || sistema.ubicacion === 'nodisponible';
     // Si ya está bloqueada, el navegador no vuelve a preguntar: el botón sirve para reintentar después de cambiar los ajustes
-    if (!bU.disabled) bU.textContent = sistema.ubicacion === 'denegada' ? 'Ya la activé, volver a intentar' : 'Permitir ubicación';
+    if (!bU.disabled) bU.textContent = sistema.ubicacion === 'denegada' ? 'Ya la activé, volver a intentar'
+      : sistema.ubicacion === 'imprecisa' || sistema.ubicacion === 'sinsenal' ? 'Volver a medir GPS' : 'Permitir ubicación';
     const cfg = S.leerConfig();
     $('permiso-vibracion-texto').textContent = !S.puedeVibrar
       ? 'Este navegador no puede vibrar (iPhone o computadora). Verás las señales en pantalla. Para sentirlas usa Chrome en Android.'
@@ -246,9 +268,9 @@
   $('permiso-ubicacion').addEventListener('click', function () {
     const boton = this;
     boton.disabled = true; boton.textContent = 'Pidiendo ubicación…';
-    pedirUbicacion().then(function () { toast('Ubicación permitida'); }).catch(function (err) {
+    pedirUbicacion().then(function (coords) { activarOrigenGps(coords, false); toast('Ubicación GPS obtenida'); }).catch(function (err) {
       // Si el permiso ya fue rechazado, el navegador no vuelve a preguntar: hay que explicarlo
-      toast(err && err.code === 1 ? 'El navegador tiene la ubicación bloqueada. Sigue los pasos que aparecen arriba.' : 'No se pudo obtener la ubicación. Revisa que el GPS esté encendido.');
+      toast(err && err.code === 1 ? 'El navegador tiene la ubicación bloqueada. Sigue los pasos que aparecen arriba.' : err && err.code === 4 ? err.message : 'No se pudo obtener la ubicación. Revisa que el GPS esté encendido.');
     }).then(function () { boton.disabled = false; pintarPermisos(); });
   });
   $('permiso-vibracion').addEventListener('click', function () {
@@ -267,17 +289,49 @@
     return new Promise(function (ok, mal) {
       if (!('geolocation' in navigator)) { sistema.ubicacion = 'nodisponible'; actualizarEstado(); mal(new Error('nodisponible')); return; }
       navigator.geolocation.getCurrentPosition(function (pos) {
+        sistema.precisionGpsM = pos.coords.accuracy;
+        if (!Number.isFinite(pos.coords.accuracy) || pos.coords.accuracy > precisionMaxM) {
+          sistema.ubicacion = 'imprecisa'; actualizarEstado();
+          const precision = Number.isFinite(pos.coords.accuracy) ? '±' + Math.round(pos.coords.accuracy) + ' m' : 'desconocida';
+          const error = new Error('Ubicación imprecisa (' + precision + '). Acércate a una ventana o usa el GPS del celular.');
+          error.code = 4;
+          mal(error);
+          return;
+        }
         sistema.ubicacion = 'concedida'; actualizarEstado();
         ok([pos.coords.latitude, pos.coords.longitude]);
       }, function (err) {
         sistema.ubicacion = err.code === 1 ? 'denegada' : 'sinsenal';
         actualizarEstado();
         mal(err);
-      }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 10000 });
+      }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
     });
   }
 
-  window.addEventListener('online', function () { sistema.enLinea = true; actualizarEstado(); alRecuperarConexion(); });
+  function reintentarConexion() {
+    const boton = $('reintentar-conexion');
+    boton.disabled = true;
+    boton.textContent = 'Comprobando…';
+    const url = new URL(location.href);
+    url.hash = '';
+    url.searchParams.set('conexion', String(Date.now()));
+    fetch(url.href, { cache: 'no-store' }).then(function (response) {
+      if (!response.ok) throw new Error('Sin respuesta');
+      sistema.enLinea = true;
+      actualizarEstado();
+      alRecuperarConexion();
+    }).catch(function () {
+      sistema.enLinea = false;
+      actualizarEstado();
+      alPerderConexion();
+      toast('La conexión sigue sin estar disponible');
+    }).finally(function () {
+      boton.disabled = false;
+      boton.textContent = 'Reintentar conexión';
+    });
+  }
+  $('reintentar-conexion').addEventListener('click', reintentarConexion);
+  window.addEventListener('online', reintentarConexion);
   window.addEventListener('offline', function () { sistema.enLinea = false; actualizarEstado(); alPerderConexion(); });
 
   /* =========================================================
@@ -406,20 +460,47 @@
      HU-022 · Historial
      ========================================================= */
   function pintarHistorial() {
-    const hist = leer('haptiride-historial', []).slice().reverse();
+    const hist = leer('haptiride-historial', []);
     const cont = $('lista-historial');
     if (!hist.length) {
       cont.innerHTML = '<div class="tarjeta vacio"><span class="ico" aria-hidden="true">☰</span><p><strong>Tu historial está vacío.</strong></p>' +
         '<p class="texto-suave">Cuando finalices un recorrido se guardará aquí con la fecha, el destino y sus datos.</p><a class="btn btn--primario" href="#mapa">Planificar recorrido</a></div>';
       return;
     }
-    cont.innerHTML = hist.map(function (h) {
+    cont.innerHTML = hist.slice().reverse().map(function (h, posicion) {
+      const indiceOriginal = hist.length - 1 - posicion;
       return '<article class="tarjeta historial-item"><div><h2 style="font-size:1.05rem;margin:0">' + esc(h.destino) + '</h2>' +
         '<div class="dato-fila"><span>' + fFecha(h.fecha) + '</span><span>Distancia: <strong>' + fDist(h.distancia) + '</strong></span>' +
         '<span>Tiempo: <strong>' + fTiempo(h.duracion) + '</strong></span><span>Señales: <strong>' + h.senales + '</strong></span><span>' + esc(h.modo) + '</span></div></div>' +
-        '<span class="insignia ' + (h.estado === 'Completado' ? 'insignia--ok' : '') + '">' + esc(h.estado) + '</span></article>';
+        '<div class="historial-item__acciones"><span class="insignia ' + (h.estado === 'Completado' ? 'insignia--ok' : '') + '">' + esc(h.estado) + '</span>' +
+        '<button class="historial-borrar" type="button" data-eliminar-historial="' + indiceOriginal + '" title="Eliminar recorrido" aria-label="Eliminar recorrido a ' + esc(h.destino) + ' del ' + esc(fFecha(h.fecha)) + '">' +
+        '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m5 4v6m4-6v6"/></svg></button></div></article>';
     }).join('');
   }
+  $('lista-historial').addEventListener('click', function (event) {
+    const boton = event.target.closest('[data-eliminar-historial]');
+    if (!boton) return;
+    const indiceOriginal = Number(boton.dataset.eliminarHistorial);
+    const hist = leer('haptiride-historial', []);
+    const entrada = hist[indiceOriginal];
+    if (!entrada) return;
+    const posicion = Array.from($('lista-historial').querySelectorAll('[data-eliminar-historial]')).indexOf(boton);
+    dialogo('¿Eliminar este recorrido?', 'Se eliminará del historial el recorrido a ' + entrada.destino + ' del ' + fFecha(entrada.fecha) + '.', [
+      { texto: 'Cancelar', clase: 'btn--secundario' },
+      { texto: 'Eliminar recorrido', clase: 'btn--peligro', accion: function () {
+        const actual = leer('haptiride-historial', []);
+        if (!actual[indiceOriginal] || actual[indiceOriginal].fecha !== entrada.fecha || actual[indiceOriginal].destino !== entrada.destino) return;
+        actual.splice(indiceOriginal, 1);
+        guardar('haptiride-historial', actual);
+        pintarHistorial();
+        pintarPanel();
+        const botones = $('lista-historial').querySelectorAll('[data-eliminar-historial]');
+        const siguienteFoco = botones[Math.min(posicion, botones.length - 1)] || $('lista-historial').querySelector('a');
+        if (siguienteFoco) siguienteFoco.focus();
+        toast('Recorrido eliminado del historial');
+      } }
+    ]);
+  });
 
   /* =========================================================
      Mapas (Leaflet + OpenStreetMap)
@@ -435,17 +516,46 @@
       attribution: '© colaboradores de <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' } };
     const ESRI = { url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', op: {
       maxZoom: 19, maxNativeZoom: 19, attribution: 'Mapa © Esri, HERE, Garmin, © colaboradores de OpenStreetMap' } };
-    const desdeArchivo = location.protocol === 'file:';
-    const base = desdeArchivo ? ESRI : OSM;
-    const capa = L.tileLayer(base.url, base.op).addTo(m);
-    // Respaldo: si la fuente principal falla varias veces, se cambia a la otra
-    let fallos = 0;
-    capa.on('tileerror', function () {
-      if (++fallos !== 4) return;
-      m.removeLayer(capa);
-      const otra = base === OSM ? ESRI : OSM;
-      L.tileLayer(otra.url, otra.op).addTo(m);
-    });
+    const base = location.protocol === 'file:' ? ESRI : OSM;
+    let capa = null, tieneTiles = false;
+    function mostrarRespaldo() {
+      if (id === 'mapa-nav' && recorrido) {
+        $('nota-mapa-respaldo').hidden = tieneTiles;
+        if (!tieneTiles) m.fitBounds(L.latLngBounds(recorrido.ruta.coords), { padding: [30, 30] });
+      } else if (id === 'mapa-plan') {
+        $('nota-mapa-plan').hidden = tieneTiles;
+        if (!tieneTiles && !$('nota-mapa-plan').textContent) $('nota-mapa-plan').textContent = 'No hay tiles del mapa base. Calcula la ruta con conexión para guardar calles reales cercanas y consultarlas offline.';
+      }
+    }
+    function cargarCapa(fuente, conAlternativa) {
+      let fallos = 0;
+      const nuevaCapa = L.tileLayer(fuente.url, fuente.op).addTo(m);
+      capa = nuevaCapa;
+      nuevaCapa.on('tileload', function () {
+        if (capa !== nuevaCapa) return;
+        tieneTiles = true; fallos = 0; mostrarRespaldo();
+      });
+      nuevaCapa.on('tileerror', function () {
+        if (capa !== nuevaCapa) return;
+        if (++fallos < 4) return;
+        m.removeLayer(nuevaCapa);
+        capa = null; tieneTiles = false;
+        if (conAlternativa && sistema.enLinea) cargarCapa(fuente === OSM ? ESRI : OSM, false);
+        else mostrarRespaldo();
+      });
+      mostrarRespaldo();
+    }
+    m.haptirideTiles = {
+      disponibles: function () { return tieneTiles; },
+      actualizar: function (conectado) {
+        if (capa) m.removeLayer(capa);
+        capa = null; tieneTiles = false;
+        if (conectado) cargarCapa(base, true);
+        else mostrarRespaldo();
+      }
+    };
+    if (sistema.enLinea) cargarCapa(base, true);
+    else mostrarRespaldo();
     return m;
   }
   function icono(clase) { return L.divIcon({ className: '', html: '<div class="' + clase + '"></div>', iconSize: [26, 26], iconAnchor: [13, 13] }); }
@@ -470,6 +580,22 @@
     modo: 'simulacion',
     ultimaAccion: null      // para «Reintentar»
   };
+  let origenElegidoManualmente = false;
+  let calculoRutaId = 0;
+
+  function activarOrigenGps(coords, forzar) {
+    if (!forzar && (origenElegidoManualmente || recorrido || plan.origenTipo !== 'demo' || (plan.rutas[0] && plan.rutas[0].fuente === 'demo'))) return;
+    plan.origenTipo = 'gps';
+    plan.origen = coords;
+    plan.origenNombre = 'Mi ubicación';
+    if (forzar) origenElegidoManualmente = true;
+    seleccionarEn(null, 'data-origen', 'gps');
+    $('texto-origen').textContent = 'Mi ubicación actual (GPS).';
+    limpiarRutas();
+    pintarPlan();
+    if (mapaPlan) mapaPlan.setView(coords, 16);
+    if (plan.destino && sistema.enLinea) calcularRutas();
+  }
 
   function seleccionarEn(grupo, attr, valor) {
     document.querySelectorAll('[' + attr + ']').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute(attr) === valor)); });
@@ -479,6 +605,7 @@
   document.querySelectorAll('[data-origen]').forEach(function (b) {
     b.addEventListener('click', function () {
       if (b.dataset.origen === 'demo') {
+        origenElegidoManualmente = true;
         plan.origenTipo = 'demo';
         plan.origen = [ORIGEN_PRUEBA.lat, ORIGEN_PRUEBA.lng];
         plan.origenNombre = ORIGEN_PRUEBA.nombre;
@@ -489,11 +616,7 @@
       }
       $('texto-origen').textContent = 'Buscando tu ubicación…';
       pedirUbicacion().then(function (p) {
-        plan.origenTipo = 'gps'; plan.origen = p; plan.origenNombre = 'Mi ubicación';
-        seleccionarEn(null, 'data-origen', 'gps');
-        $('texto-origen').textContent = 'Mi ubicación actual (precisión del GPS del celular).';
-        limpiarRutas(); pintarPlan();
-        if (mapaPlan) mapaPlan.setView(p, 16);
+        activarOrigenGps(p, true);
       }).catch(function (err) {
         seleccionarEn(null, 'data-origen', plan.origenTipo);
         $('texto-origen').textContent = err && err.code === 1
@@ -515,7 +638,7 @@
     });
   });
 
-  function limpiarRutas() { plan.rutas = []; plan.elegida = -1; $('bloque-alternativas').hidden = true; pintarBotonIniciar(); }
+  function limpiarRutas() { calculoRutaId++; plan.rutas = []; plan.elegida = -1; $('bloque-alternativas').hidden = true; pintarBotonIniciar(); }
 
   // HU-028 · Errores con acciones, sin perder lo escrito
   function mostrarError(tipo, detalle) {
@@ -540,6 +663,7 @@
         if (b.dataset.err === 'demo') usarDemo();
       });
     });
+    pintarConexion();
   }
   function limpiarError() { $('error-ruta').innerHTML = ''; }
 
@@ -561,7 +685,7 @@
     $('resultados').hidden = true;
     limpiarError();
     if (!q) { mostrarError('vacio'); $('destino').focus(); return; }
-    if (!navigator.onLine) { plan.ultimaAccion = buscarDestino; mostrarError('sinconexion'); return; }
+    if (!sistema.enLinea) { plan.ultimaAccion = buscarDestino; mostrarError('sinconexion'); return; }
     plan.ultimaAccion = buscarDestino;
     $('ayuda-destino').textContent = 'Buscando «' + q + '»…';
     pedirJSON(URL_BUSQUEDA + encodeURIComponent(q)).then(function (lista) {
@@ -594,19 +718,22 @@
   // HU-018, HU-034 · Calcular rutas reales (OSRM, perfil bicicleta)
   function calcularRutas() {
     limpiarError(); limpiarRutas();
+    const solicitudId = calculoRutaId;
     if (!plan.destino) return;
-    if (!navigator.onLine) { plan.ultimaAccion = calcularRutas; mostrarError('sinconexion'); return; }
+    if (!sistema.enLinea) { plan.ultimaAccion = calcularRutas; mostrarError('sinconexion'); return; }
     plan.ultimaAccion = calcularRutas;
     $('nota-alternativas').textContent = 'Calculando rutas…';
     const o = plan.origen, d = plan.destino.coords;
     const url = URL_RUTA + o[1] + ',' + o[0] + ';' + d[1] + ',' + d[0] + '?overview=full&geometries=geojson&steps=true&alternatives=true';
     pedirJSON(url, 15000).then(function (res) {
+      if (solicitudId !== calculoRutaId) return;
       if (res.code === 'NoRoute' || !res.routes || !res.routes.length) { mostrarError('sinruta'); pintarPlan(); return; }
       if (res.code !== 'Ok') { mostrarError('proveedor', res.code); return; }
       plan.rutas = res.routes.map(function (r, i) { return rutaDesdeOSRM(r, i, plan.destino.nombre); });
       plan.elegida = 0;
+      prepararCallesOffline(plan.rutas[0]);
       pintarAlternativas(); pintarPlan();
-    }).catch(function (err) { mostrarError('proveedor', err.message); });
+    }).catch(function (err) { if (solicitudId === calculoRutaId) mostrarError('proveedor', err.message); });
   }
 
   function textoManiobra(tipo, calle) {
@@ -648,6 +775,41 @@
     });
   }
 
+  function prepararCallesOffline(ruta) {
+    if (!sistema.enLinea || !ruta || ruta.fuente !== 'osrm' || ruta.callesOffline) return;
+    const lats = ruta.coords.map(function (p) { return p[0]; });
+    const lngs = ruta.coords.map(function (p) { return p[1]; });
+    const margen = 0.0012;
+    const caja = (Math.min.apply(null, lats) - margen) + ',' + (Math.min.apply(null, lngs) - margen) + ',' + (Math.max.apply(null, lats) + margen) + ',' + (Math.max.apply(null, lngs) + margen);
+    const consulta = '[out:json][timeout:25];(way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|cycleway|track|path|pedestrian|footway)$"](' + caja + '););out geom;';
+    $('nota-mapa-plan').hidden = false;
+    $('nota-mapa-plan').textContent = 'Guardando calles reales cercanas a la ruta para uso sin conexión…';
+    fetch(URL_CALLES, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8', 'Accept': 'application/json' }, body: 'data=' + encodeURIComponent(consulta) })
+      .then(function (response) { if (!response.ok) throw new Error('HTTP ' + response.status); return response.json(); })
+      .then(function (data) {
+        if (!Array.isArray(data.elements)) throw new Error('Sin geometrías');
+        ruta.callesOffline = data.elements.filter(function (e) { return e.type === 'way' && Array.isArray(e.geometry) && e.geometry.length > 1; }).map(function (e) {
+          return { coords: e.geometry.map(function (p) { return [p.lat, p.lon]; }), tipo: e.tags && e.tags.highway, nombre: e.tags && e.tags.name || '' };
+        });
+        if (mapaPlan) pintarPlan();
+        $('nota-mapa-plan').hidden = false;
+        $('nota-mapa-plan').textContent = 'Calles reales guardadas para el corredor de esta ruta. No incluye cartografía fuera de la zona próxima al recorrido.';
+        if (recorrido && recorrido.ruta === ruta) persistirRecorrido(true);
+      }).catch(function () {
+        $('nota-mapa-plan').hidden = false;
+        $('nota-mapa-plan').textContent = 'No se pudieron guardar las calles offline. Vuelve a calcular esta ruta con conexión antes de salir.';
+      });
+  }
+
+  function dibujarCallesOffline(capa, ruta) {
+    if (!ruta || !Array.isArray(ruta.callesOffline)) return;
+    ruta.callesOffline.forEach(function (calle) {
+      const principal = /^(motorway|trunk|primary|secondary|tertiary)$/.test(calle.tipo || '');
+      const linea = L.polyline(calle.coords, { color: principal ? '#d5d0b0' : '#8b9a9b', weight: principal ? 4 : 2.5, opacity: 0.9, lineCap: 'round', lineJoin: 'round' }).addTo(capa);
+      if (calle.nombre) linea.bindPopup(esc(calle.nombre));
+    });
+  }
+
   function construirDemo() {
     const coords = RUTA_DEMO.coords.map(function (c) { return c.slice(); });
     const maniobras = [];
@@ -663,6 +825,8 @@
 
   function usarDemo() {
     limpiarError();
+    calculoRutaId++;
+    origenElegidoManualmente = true;
     $('resultados').hidden = true;
     plan.origenTipo = 'demo';
     plan.origen = RUTA_DEMO.coords[0].slice();
@@ -693,7 +857,7 @@
       const giros = r.maniobras.filter(function (m) { return m.tipo === 'izquierda' || m.tipo === 'derecha'; }).length;
       b.innerHTML = '<span><span class="titulo">' + esc(r.nombre) + (i === plan.elegida ? ' · elegida' : '') + '</span><br><span class="meta">' + giros + ' giros</span></span>' +
         '<span style="text-align:right"><strong>' + fTiempo(r.duracion) + '</strong><br><span class="meta">' + fDist(r.distancia) + '</span></span>';
-      b.addEventListener('click', function () { plan.elegida = i; pintarAlternativas(); pintarPlan(); cont.children[i].focus(); });
+      b.addEventListener('click', function () { plan.elegida = i; prepararCallesOffline(plan.rutas[i]); pintarAlternativas(); pintarPlan(); cont.children[i].focus(); });
       cont.appendChild(b);
     });
     pintarBotonIniciar();
@@ -701,12 +865,25 @@
 
   function pintarPlan() {
     if (!mapaPlan) return;
+    $('nota-origen-mapa').textContent = plan.origenTipo === 'gps'
+      ? 'Pin blanco: tu ubicación obtenida por GPS.'
+      : 'Pin blanco: punto de prueba en Parque Kennedy, no tu ubicación actual. Elige «Mi ubicación (GPS)» para cambiarlo.';
+    if (!sistema.enLinea && plan.elegida < 0) {
+      $('nota-mapa-plan').hidden = false;
+      $('nota-mapa-plan').textContent = 'Sin conexión: aún no hay una ruta seleccionada con calles guardadas. Calcula la ruta cuando tengas internet antes de salir.';
+    } else if (!sistema.enLinea && plan.elegida >= 0) {
+      $('nota-mapa-plan').hidden = false;
+      $('nota-mapa-plan').textContent = Array.isArray(plan.rutas[plan.elegida].callesOffline)
+        ? 'Vista offline con calles reales guardadas alrededor de esta ruta.'
+        : 'Este recorrido no tiene calles guardadas offline. Conéctate y vuelve a calcularlo antes de salir.';
+    } else if (mapaPlan.haptirideTiles.disponibles()) $('nota-mapa-plan').hidden = true;
     capaPlan.clearLayers();
+    if (!mapaPlan.haptirideTiles.disponibles() && plan.elegida >= 0) dibujarCallesOffline(capaPlan, plan.rutas[plan.elegida]);
     L.marker(plan.origen, { icon: icono('marcador-punto marcador-punto--origen'), title: 'Origen', keyboard: false }).addTo(capaPlan);
     if (plan.destino) L.marker(plan.destino.coords, { icon: icono('marcador-punto marcador-punto--destino'), title: 'Destino', keyboard: false }).addTo(capaPlan);
     plan.rutas.forEach(function (r, i) {
       if (i === plan.elegida) return;
-      L.polyline(r.coords, { color: '#7d8a92', weight: 5, opacity: .7 }).on('click', function () { plan.elegida = i; pintarAlternativas(); pintarPlan(); }).addTo(capaPlan);
+      L.polyline(r.coords, { color: '#7d8a92', weight: 5, opacity: .7 }).on('click', function () { plan.elegida = i; prepararCallesOffline(plan.rutas[i]); pintarAlternativas(); pintarPlan(); }).addTo(capaPlan);
     });
     if (plan.elegida >= 0) {
       const r = plan.rutas[plan.elegida];
@@ -745,7 +922,9 @@
   $('continuar-recorrido').addEventListener('click', function () {
     if (plan.modo === 'gps' && sistema.ubicacion !== 'concedida') {
       pedirUbicacion().then(function () { permisosRevisados = true; pendienteIniciar = false; iniciarRecorrido(); })
-        .catch(function () { toast('Sin permiso de ubicación no se puede usar el modo GPS real. Usa Simulación.'); });
+        .catch(function (err) { toast(err && err.code === 4 ? err.message : err && err.code === 1
+          ? 'Sin permiso de ubicación no se puede usar el modo GPS real.'
+          : 'No llega una posición GPS fiable. Reintenta o usa Simulación.'); });
       return;
     }
     permisosRevisados = true; pendienteIniciar = false;
@@ -757,6 +936,71 @@
      ========================================================= */
   let recorrido = null;
   let mapaNav = null, capaNav = null, marcadorBici = null, lineaNav = null;
+  let ultimoGuardado = 0;
+
+  function persistirRecorrido(forzar) {
+    if (!recorrido || recorrido.llegado || !window.haptiRecorridoStore) return;
+    if (!forzar && Date.now() - ultimoGuardado < 2000) return;
+    ultimoGuardado = Date.now();
+    const r = recorrido;
+    const estado = {
+      ruta: r.ruta, modo: r.modo, s: r.s, pos: r.pos, siguiente: r.siguiente,
+      preavisada: r.preavisada, pausado: r.pausado, desviado: r.desviado,
+      sinSenal: r.sinSenal, inicio: r.inicio, tiempoActivo: r.tiempoActivo,
+      velocidad: r.velocidad, senales: r.senales
+    };
+    window.haptiRecorridoStore.save(estado).catch(function () {
+      toast('No se pudo guardar el recorrido en este navegador');
+    });
+  }
+
+  function prepararVistaRecorrido(restaurado) {
+    const r = recorrido;
+    $('registro').innerHTML = '';
+    $('nav-destino').textContent = r.ruta.destino;
+    $('nav-modo').textContent = r.modo === 'simulacion' ? 'Simulación' : 'GPS real';
+    $('bloque-velocidad').hidden = r.modo !== 'simulacion';
+    $('simular-desvio').hidden = r.modo !== 'simulacion';
+    $('recalcular').hidden = !r.desviado;
+    $('aviso-nav').innerHTML = r.modo === 'gps' && r.sinSenal
+      ? '<div class="aviso aviso--ambar" role="alert">Esperando una posición GPS fiable para iniciar o reanudar las indicaciones.</div>' : '';
+    $('pausar').textContent = r.pausado ? 'Reanudar' : 'Pausar';
+    seleccionarEn(null, 'data-vel', String(r.velocidad));
+    pintarAvisoVibNav();
+    sistema.ubicacion = r.modo === 'simulacion' ? 'simulada' : 'buscando';
+    actualizarEstado();
+  }
+
+  function recuperarRecorridoGuardado() {
+    if (!window.haptiRecorridoStore) return;
+    window.haptiRecorridoStore.read().then(function (guardado) {
+      if (!guardado || recorrido || !guardado.ruta || !Array.isArray(guardado.ruta.coords) || guardado.ruta.coords.length < 2 || !Array.isArray(guardado.ruta.maniobras)) return;
+      const ruta = guardado.ruta;
+      recorrido = {
+        ruta: ruta, modo: guardado.modo === 'gps' ? 'gps' : 'simulacion',
+        s: Math.max(0, Math.min(Number(guardado.s) || 0, ruta.total)),
+        pos: Array.isArray(guardado.pos) ? guardado.pos : ruta.coords[0].slice(),
+        siguiente: Math.max(0, Math.min(Number(guardado.siguiente) || 0, ruta.maniobras.length - 1)),
+        preavisada: guardado.preavisada || {}, pausado: !!guardado.pausado,
+        desviado: !!guardado.desviado, sinSenal: guardado.modo === 'gps' || !!guardado.sinSenal,
+        llegado: false, inicio: guardado.inicio || Date.now(),
+        tiempoActivo: Number(guardado.tiempoActivo) || 0, ultimoTick: Date.now(),
+        velocidad: Number(guardado.velocidad) || 1, senales: Number(guardado.senales) || 0,
+        desvioOffset: 0, reloj: null, watchId: null, ultimoFix: 0
+      };
+      plan.rutas = [ruta]; plan.elegida = 0;
+      plan.destino = { coords: ruta.coords[ruta.coords.length - 1], nombre: ruta.destino };
+      plan.origen = ruta.coords[0]; plan.modo = recorrido.modo;
+      seleccionarEn(null, 'data-modo', plan.modo);
+      prepararVistaRecorrido(true);
+      registrar('Recuperado', 'Recorrido hacia ' + ruta.destino);
+      location.hash = '#navegacion';
+      if (recorrido.modo === 'gps') iniciarGPS();
+      else recorrido.reloj = setInterval(pasoSimulacion, PASO_SIM_MS);
+      actualizarNav();
+      toast('Recorrido recuperado');
+    }).catch(function () { toast('No se pudo recuperar el recorrido guardado'); });
+  }
 
   function iniciarMapaNav() {
     if (typeof L === 'undefined') return;
@@ -765,10 +1009,13 @@
       mapaNav.invalidateSize();
       if (recorrido) {
         capaNav.clearLayers();
+        marcadorBici = null;
+        if (!mapaNav.haptirideTiles.disponibles()) dibujarCallesOffline(capaNav, recorrido.ruta);
         lineaNav = L.polyline(recorrido.ruta.coords, { color: '#B6F567', weight: 7 }).addTo(capaNav);
-        L.marker(recorrido.ruta.coords[recorrido.ruta.coords.length - 1], { icon: icono('marcador-punto marcador-punto--destino'), keyboard: false }).addTo(capaNav);
-        marcadorBici = L.marker(recorrido.pos, { icon: icono('marcador-bici'), keyboard: false, title: 'Tu posición' }).addTo(capaNav);
-        mapaNav.setView(recorrido.pos, 17);
+        L.marker(recorrido.ruta.coords[recorrido.ruta.coords.length - 1], { icon: icono('marcador-punto marcador-punto--destino'), keyboard: false, title: 'Destino' }).addTo(capaNav);
+        if (recorrido.modo === 'simulacion' || recorrido.ultimoFix) marcadorBici = L.marker(recorrido.pos, { icon: icono('marcador-bici'), keyboard: false, title: 'Tu posición' }).addTo(capaNav);
+        if (mapaNav.haptirideTiles.disponibles() && marcadorBici) mapaNav.setView(recorrido.pos, 17);
+        else mapaNav.fitBounds(L.latLngBounds(recorrido.ruta.coords), { padding: [30, 30] });
       }
     }, 50);
   }
@@ -784,7 +1031,7 @@
       preavisada: {},
       pausado: false,
       desviado: false,
-      sinSenal: false,
+      sinSenal: plan.modo === 'gps',
       llegado: false,
       inicio: Date.now(),
       tiempoActivo: 0,
@@ -796,23 +1043,13 @@
       watchId: null,
       ultimoFix: 0
     };
-    $('registro').innerHTML = '';
-    $('nav-destino').textContent = ruta.destino;
-    $('nav-modo').textContent = plan.modo === 'simulacion' ? 'Simulación' : 'GPS real';
-    $('bloque-velocidad').hidden = plan.modo !== 'simulacion';
-    $('simular-desvio').hidden = plan.modo !== 'simulacion';
-    $('recalcular').hidden = true;
-    $('aviso-nav').innerHTML = '';
-    pintarAvisoVibNav();
-    $('pausar').textContent = 'Pausar';
-    seleccionarEn(null, 'data-vel', '1');
-    sistema.ubicacion = plan.modo === 'simulacion' ? 'simulada' : 'concedida';
-    actualizarEstado();
+    prepararVistaRecorrido(false);
     location.hash = '#navegacion';
     registrar('Inicio', 'Recorrido iniciado hacia ' + ruta.destino);
     if (plan.modo === 'simulacion') recorrido.reloj = setInterval(pasoSimulacion, PASO_SIM_MS);
     else iniciarGPS();
     actualizarNav();
+    persistirRecorrido(true);
   }
 
   function registrar(titulo, texto) {
@@ -886,15 +1123,25 @@
   // Modo GPS real
   function iniciarGPS() {
     if (!('geolocation' in navigator)) { perderSenal('Este navegador no ofrece ubicación'); return; }
-    recorrido.ultimoFix = Date.now();
+    if (recorrido.watchId !== null) navigator.geolocation.clearWatch(recorrido.watchId);
+    clearInterval(recorrido.reloj);
+    const inicioSeguimientoGps = Date.now();
+    sistema.ubicacion = 'buscando';
+    actualizarEstado();
     recorrido.watchId = navigator.geolocation.watchPosition(function (pos) {
       if (!recorrido) return;
+      sistema.precisionGpsM = pos.coords.accuracy;
+      if (!Number.isFinite(pos.coords.accuracy) || pos.coords.accuracy > precisionMaxM) {
+        const precision = Number.isFinite(pos.coords.accuracy) ? '±' + Math.round(pos.coords.accuracy) + ' m' : 'desconocida';
+        perderSenal('La ubicación recibida tiene una precisión ' + precision + '; se necesitan ' + precisionMaxM + ' m o menos', 'imprecisa');
+        return;
+      }
       recorrido.ultimoFix = Date.now();
+      recorrido.pos = [pos.coords.latitude, pos.coords.longitude];
       if (recorrido.sinSenal) recuperarSenal();
       tiempo();
       if (recorrido.pausado || recorrido.llegado) return;
-      const p = [pos.coords.latitude, pos.coords.longitude];
-      recorrido.pos = p;
+      const p = recorrido.pos;
       const proy = proyectar(p, recorrido.ruta);
       // HU-041: solo se afirma un desvío con una posición válida y precisa
       if (proy.desvio > DESVIO_M && pos.coords.accuracy < DESVIO_M) {
@@ -904,15 +1151,18 @@
         if (proy.s > recorrido.s) recorrido.s = proy.s;
       }
       evaluar();
+      persistirRecorrido(false);
     }, function (err) {
       if (!recorrido) return;
-      if (err.code === 1) { sistema.ubicacion = 'denegada'; actualizarEstado(); }
-      perderSenal(err.code === 1 ? 'Se retiró el permiso de ubicación' : 'No llega la señal GPS');
+      const motivo = err.code === 1 ? 'Se retiró el permiso de ubicación'
+        : err.code === 3 ? 'El navegador agotó el tiempo de espera sin entregar una posición GPS'
+          : 'El navegador no pudo obtener una posición GPS';
+      perderSenal(motivo, err.code === 1 ? 'denegada' : 'sinsenal');
     }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 });
     // Si no llegan posiciones en 20 s, se considera señal perdida
     recorrido.reloj = setInterval(function () {
       tiempo();
-      if (recorrido && !recorrido.pausado && !recorrido.llegado && recorrido.ultimoFix && Date.now() - recorrido.ultimoFix > 20000 && !recorrido.sinSenal) perderSenal('No llegan posiciones del GPS');
+      if (recorrido && !recorrido.pausado && !recorrido.llegado && (!recorrido.sinSenal || !recorrido.motivoSinSenal) && Date.now() - (recorrido.ultimoFix || inicioSeguimientoGps) > 20000) perderSenal('No llegan posiciones del GPS');
     }, 2000);
   }
 
@@ -940,6 +1190,7 @@
       break;
     }
     actualizarNav();
+    persistirRecorrido(false);
   }
 
   // HU-019 · Próxima maniobra y distancia
@@ -954,7 +1205,7 @@
     if (r.sinSenal) {
       card.classList.add('maniobra--error');
       $('maniobra-flecha').textContent = '!';
-      $('maniobra-dist').textContent = 'Sin señal';
+      $('maniobra-dist').textContent = r.modo === 'gps' && !r.motivoSinSenal ? 'Esperando GPS' : 'Sin señal';
       $('maniobra-texto').textContent = 'Última indicación: ' + m.texto;
     } else if (r.desviado) {
       card.classList.add('maniobra--alerta');
@@ -972,10 +1223,20 @@
     }
     $('nav-restante').textContent = fDist(Math.max(0, ruta.total - r.s));
     $('nav-progreso').style.width = Math.min(100, r.s / ruta.total * 100) + '%';
+    $('nota-gps-nav').hidden = r.modo !== 'gps' || !r.sinSenal;
+    $('nota-gps-nav').textContent = r.ultimoFix
+      ? 'El pin señala la última posición GPS fiable recibida; no indica tu ubicación actual hasta que vuelva la señal.'
+      : 'Todavía no se recibió una posición GPS fiable. El mapa muestra la ruta, no tu ubicación actual.';
+    if (!marcadorBici && mapaNav && capaNav && (r.modo === 'simulacion' || r.ultimoFix)) {
+      marcadorBici = L.marker(r.pos, { icon: icono('marcador-bici'), keyboard: false, title: 'Tu posición' }).addTo(capaNav);
+    }
     if (marcadorBici) {
       marcadorBici.setLatLng(r.pos);
-      if (mapaNav && !$('vista-navegacion').hidden) mapaNav.panTo(r.pos, { animate: false });
+      if (mapaNav && mapaNav.haptirideTiles.disponibles() && !$('vista-navegacion').hidden) mapaNav.panTo(r.pos, { animate: false });
     }
+    $('nota-mapa-respaldo').textContent = r.modo === 'gps' && !r.ultimoFix
+      ? (Array.isArray(r.ruta.callesOffline) ? 'Mapa offline con calles reales guardadas cerca de la ruta; esperando una posición GPS fiable.' : 'No hay mapa base ni calles guardadas para este recorrido. La ruta queda visible; para tener calles offline, prepara una ruta real con conexión antes del viaje.')
+      : (Array.isArray(r.ruta.callesOffline) ? 'Mapa offline con calles reales cercanas, trazado, posición GPS y destino.' : 'No hay calles guardadas para este recorrido. Se conserva el trazado, la última posición y el destino.');
     // Capa del modo sin mirar
     $('sm-flecha').textContent = $('maniobra-flecha').textContent;
     $('sm-dist').textContent = $('maniobra-dist').textContent;
@@ -992,6 +1253,7 @@
     registrar(recorrido.pausado ? 'Pausa' : 'Reanudado', recorrido.pausado ? 'Recorrido en pausa; se mantiene el tramo actual' : 'Continúas desde el mismo tramo');
     if (recorrido.pausado) S.detener();
     actualizarNav();
+    persistirRecorrido(true);
   });
 
   // HU-014 · Aviso de vehículo cercano (simulado)
@@ -1009,18 +1271,25 @@
   });
 
   // HU-041 · Desvío y recalcular
+  function pintarAvisoDesvio() {
+    $('aviso-nav').innerHTML = '<div class="aviso aviso--ambar" role="alert"><strong>Te saliste de la ruta.</strong> Estás a más de ' + DESVIO_M + ' m del camino. ' +
+      (sistema.enLinea ? 'Regresa o toca «Recalcular».' : 'Regresa a la ruta almacenada; el recálculo estará disponible cuando vuelva internet.') + '</div>';
+  }
   function marcarDesvio() {
     recorrido.desviado = true;
     $('recalcular').hidden = false;
-    $('aviso-nav').innerHTML = '<div class="aviso aviso--ambar" role="alert"><strong>Te saliste de la ruta.</strong> Estás a más de ' + DESVIO_M + ' m del camino. Regresa o toca «Recalcular».</div>';
+    pintarConexion();
+    pintarAvisoDesvio();
     senal('desvio', 'Estás a más de ' + DESVIO_M + ' m de la ruta');
     actualizarNav();
+    persistirRecorrido(true);
   }
   function volverARuta() {
     recorrido.desviado = false;
     $('recalcular').hidden = true;
     $('aviso-nav').innerHTML = '';
     registrar('Ruta', 'De vuelta en la ruta');
+    persistirRecorrido(true);
   }
   $('simular-desvio').addEventListener('click', function () {
     if (!recorrido || recorrido.llegado) return;
@@ -1050,7 +1319,11 @@
   $('recalcular').addEventListener('click', function () {
     if (!recorrido) return;
     const r = recorrido;
-    if (r.ruta.fuente === 'osrm' && navigator.onLine) {
+    if (r.ruta.fuente === 'osrm' && !sistema.enLinea) {
+      toast('Sin conexión: regresa a la ruta original. El recálculo estará disponible al volver internet.');
+      return;
+    }
+    if (r.ruta.fuente === 'osrm' && sistema.enLinea) {
       $('aviso-nav').innerHTML = '<div class="aviso">Recalculando desde tu posición…</div>';
       const d = r.ruta.coords[r.ruta.coords.length - 1];
       pedirJSON(URL_RUTA + r.pos[1] + ',' + r.pos[0] + ';' + d[1] + ',' + d[0] + '?overview=full&geometries=geojson&steps=true', 15000).then(function (res) {
@@ -1061,6 +1334,7 @@
         volverARuta(); iniciarMapaNav();
         registrar('Ruta', 'Ruta recalculada desde tu posición');
         evaluar();
+        persistirRecorrido(true);
       }).catch(function () {
         $('aviso-nav').innerHTML = '<div class="aviso aviso--rojo" role="alert"><strong>No se pudo recalcular.</strong> Regresa a la ruta marcada en el mapa o vuelve a intentarlo.</div>';
       });
@@ -1076,39 +1350,65 @@
   });
 
   // HU-048 · Pérdida de ubicación o conexión
-  function perderSenal(motivo) {
-    if (!recorrido || recorrido.sinSenal) return;
+  function perderSenal(motivo, estado) {
+    if (!recorrido || (recorrido.sinSenal && recorrido.motivoSinSenal === motivo)) return;
+    const estabaSinSenal = recorrido.sinSenal;
     recorrido.sinSenal = true;
-    if (sistema.ubicacion !== 'denegada') sistema.ubicacion = 'sinsenal';
+    recorrido.motivoSinSenal = motivo;
+    sistema.ubicacion = estado || 'sinsenal';
     actualizarEstado();
-    senal('perdida', motivo);
-    $('aviso-nav').innerHTML = '<div class="aviso aviso--rojo" role="alert"><strong>Se perdió la señal de ubicación.</strong> ' + esc(motivo) +
+    if (!estabaSinSenal) senal('perdida', motivo);
+    $('aviso-nav').innerHTML = '<div class="aviso aviso--rojo" role="alert"><strong>' + (estado === 'imprecisa' ? 'Ubicación imprecisa.' : 'Se perdió la señal GPS.') + '</strong> ' + esc(motivo) +
       '. Detente en un lugar seguro. La guía se reanudará sola cuando vuelva la señal.' +
-      (recorrido.modo === 'simulacion' ? ' <button class="btn btn--secundario btn--sm" id="restablecer-senal" type="button">Restablecer señal (simulación)</button>' : '') + '</div>';
+      (recorrido.modo === 'simulacion' ? ' <button class="btn btn--secundario btn--sm" id="restablecer-senal" type="button">Restablecer señal (simulación)</button>'
+        : ' <button class="btn btn--secundario btn--sm" id="reintentar-gps" type="button">Reintentar GPS</button>') + '</div>';
     const b = $('restablecer-senal');
     if (b) b.addEventListener('click', recuperarSenal);
+    const botonGps = $('reintentar-gps');
+    if (botonGps) botonGps.addEventListener('click', function () {
+      recorrido.motivoSinSenal = '';
+      $('aviso-nav').innerHTML = '<div class="aviso aviso--ambar" role="status">Buscando una nueva posición GPS fiable…</div>';
+      iniciarGPS();
+      actualizarNav();
+    });
     actualizarNav();
+    persistirRecorrido(true);
   }
   function recuperarSenal() {
     if (!recorrido || !recorrido.sinSenal) return;
     recorrido.sinSenal = false;
+    recorrido.motivoSinSenal = '';
     sistema.ubicacion = recorrido.modo === 'simulacion' ? 'simulada' : 'concedida';
     actualizarEstado();
     $('aviso-nav').innerHTML = '';
     registrar('Señal', 'Señal recuperada, continúa la guía');
     toast('Señal recuperada');
     actualizarNav();
+    persistirRecorrido(true);
   }
   $('simular-perdida').addEventListener('click', function () {
     if (!recorrido || recorrido.llegado) return;
     if (recorrido.sinSenal) recuperarSenal(); else perderSenal('Simulación de pérdida de señal');
   });
   function alPerderConexion() {
-    if (!recorrido || recorrido.llegado) return;
-    senal('perdida', 'Sin conexión a internet');
-    toast('Sin conexión: la ruta ya cargada sigue funcionando, pero el mapa puede no actualizarse');
+    if (mapaPlan) mapaPlan.haptirideTiles.actualizar(false);
+    if (mapaNav) mapaNav.haptirideTiles.actualizar(false);
+    if (mapaPlan && location.hash === '#mapa') pintarPlan();
+    if (mapaNav && recorrido && location.hash === '#navegacion') iniciarMapaNav();
+    if (mapaPlan && location.hash === '#mapa') pintarPlan();
+    if (mapaNav && recorrido && location.hash === '#navegacion') iniciarMapaNav();
+    pintarConexion();
+    if (recorrido && recorrido.desviado) pintarAvisoDesvio();
+    if (recorrido && !recorrido.llegado) registrar('Conexión', 'Sin internet; continúa la ruta almacenada con GPS fiable');
   }
-  function alRecuperarConexion() { if (recorrido) { registrar('Conexión', 'Conexión recuperada'); toast('Conexión recuperada'); } }
+  function alRecuperarConexion() {
+    if (mapaPlan) mapaPlan.haptirideTiles.actualizar(true);
+    if (mapaNav) mapaNav.haptirideTiles.actualizar(true);
+    pintarConexion();
+    if (recorrido && recorrido.desviado) pintarAvisoDesvio();
+    if (recorrido) registrar('Conexión', 'Conexión recuperada; se conserva el recorrido');
+    toast('Conexión recuperada');
+  }
 
   // HU-026 · Modo sin mirar (pantalla negra, grande y encendida)
   let wakeLock = null;
@@ -1133,6 +1433,15 @@
     $('sin-mirar').focus();
   }
   $('salir-sin-mirar').addEventListener('click', salirSinMirar);
+  // HU-026 CA03: un toque en cualquier parte de la pantalla devuelve la vista normal (el recorrido sigue)
+  $('capa-sin-mirar').addEventListener('click', function (e) {
+    if (e.target.closest('#salir-sin-mirar')) return;
+    salirSinMirar();
+  });
+  // Con teclado, Escape también sale (HU-031)
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !$('capa-sin-mirar').hidden) salirSinMirar();
+  });
   document.addEventListener('visibilitychange', function () {
     // El wake lock se libera al salir de la pestaña: se vuelve a pedir al regresar
     if (document.visibilityState === 'visible' && !$('capa-sin-mirar').hidden && 'wakeLock' in navigator) {
@@ -1148,6 +1457,7 @@
     r.pos = puntoEn(r.ruta, r.s);
     tiempo();
     r.llegado = true;
+    if (window.haptiRecorridoStore) window.haptiRecorridoStore.remove().catch(function () {});
     senal('llegada', 'Llegaste a ' + r.ruta.destino);
     actualizarNav();
     guardarEnHistorial('Completado');
@@ -1190,6 +1500,7 @@
 
   function terminarRecorrido() {
     if (!recorrido) return;
+    if (window.haptiRecorridoStore) window.haptiRecorridoStore.remove().catch(function () {});
     clearInterval(recorrido.reloj);
     if (recorrido.watchId !== null) navigator.geolocation.clearWatch(recorrido.watchId);
     S.detener();
@@ -1211,6 +1522,7 @@
 
   // Evitar cerrar la pestaña por accidente durante un recorrido
   window.addEventListener('beforeunload', function (e) { if (recorrido && !recorrido.llegado) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('pagehide', function () { persistirRecorrido(true); });
 
   /* ---------- Arranque ---------- */
   if (location.protocol === 'file:') {
@@ -1223,6 +1535,7 @@
   revisarPermisoUbicacion();
   actualizarEstado();
   mostrarVista();
+  recuperarRecorridoGuardado();
 
   // Ganchos para pruebas automáticas y para la demostración
   window.HaptiApp = { estado: function () { return recorrido; }, plan: plan, usarDemo: usarDemo };
